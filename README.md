@@ -9,6 +9,7 @@ Mô phỏng giữa kỳ môn IoT: máy cho thú cưng ăn tự động sử dụ
 - Servo mô phỏng cửa xả thức ăn.
 - LCD 1602 hiển thị giờ, mức thức ăn và trạng thái hệ thống.
 - HC-SR04 mô phỏng việc đo mức thức ăn trong hộp.
+- Load cell HX711 đo khối lượng thức ăn trong khay; hệ thống đặt khẩu phần mục tiêu 50 g.
 - Buzzer kêu khi bắt đầu cho ăn.
 - Chế độ demo tự động mỗi 10 giây để trình diễn nhanh trên Wokwi.
 - Điều khiển từ xa qua MQTT: gửi `FEED` để cho ăn, `REFILL` để nạp đầy.
@@ -22,6 +23,7 @@ Mô phỏng giữa kỳ môn IoT: máy cho thú cưng ăn tự động sử dụ
 | LCD 1602 I2C | Hiển thị trạng thái |
 | DS1307 RTC | Lưu thời gian và lịch cho ăn |
 | HC-SR04 | Đo khoảng cách để ước lượng mức thức ăn |
+| HX711 Load Cell | Cân khối lượng thức ăn trong khay |
 | Servo | Mở/đóng cửa xả thức ăn |
 | Nút nhấn | Cho ăn thủ công |
 | Nút nhấn thứ hai | Nạp lại mức thức ăn 100% |
@@ -36,6 +38,7 @@ Mô phỏng giữa kỳ môn IoT: máy cho thú cưng ăn tự động sử dụ
 | Servo | GPIO 18 |
 | Nút CHO AN | GPIO 4 |
 | Nút NAP THUC AN | GPIO 15 |
+| HX711 (DT, SCK) | GPIO 32, GPIO 33 |
 | Buzzer | GPIO 23 |
 
 ## Chạy trong VS Code với Wokwi
@@ -68,6 +71,10 @@ Firmware kết nối Wi-Fi `Wokwi-GUEST` và HiveMQ Public Broker (`broker.hivem
 | `petfeeder_phutrong_azgk_2026/food-level` | ESP32 → Web | Mức thức ăn `0` đến `100` |
 | `petfeeder_phutrong_azgk_2026/status` | ESP32 → Web | Trạng thái JSON |
 | `petfeeder_phutrong_azgk_2026/alert` | ESP32 → Web | Cảnh báo mức thức ăn thấp |
+| `petfeeder_phutrong_azgk_2026/tray-weight` | ESP32 → Web | Khối lượng thức ăn trong khay, đơn vị g |
+| `petfeeder_phutrong_azgk_2026/tray/cmd` | Web → ESP32 | Lệnh `EMPTY` hoặc `SET:<gram>` để mô phỏng khối lượng khay trong Wokwi |
+| `petfeeder_phutrong_azgk_2026/portion/set` | Web → ESP32 | Khẩu phần cần xả, từ 10 đến 500 g |
+| `petfeeder_phutrong_azgk_2026/portion` | ESP32 → Web | Khẩu phần hiện tại, đơn vị g |
 | `petfeeder_phutrong_azgk_2026/schedule/set` | Web → ESP32 | Ba mốc giờ-phút, ví dụ `07:00,12:30,18:00` |
 | `petfeeder_phutrong_azgk_2026/schedule` | ESP32 → Web | Lịch hiện tại theo dạng `HH:MM,HH:MM,HH:MM` |
 | `petfeeder_phutrong_azgk_2026/demo/set` | Web → ESP32 | Bật/tắt demo: `ON,10` hoặc `OFF,10` |

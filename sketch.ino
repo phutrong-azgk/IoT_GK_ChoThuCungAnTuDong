@@ -4,6 +4,7 @@
 #include <ESP32Servo.h>
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <HX711.h>
 
 // Phan cung
 const byte TRIG_PIN = 5;
@@ -12,10 +13,13 @@ const byte FEED_BUTTON_PIN = 4;
 const byte REFILL_BUTTON_PIN = 15;
 const byte SERVO_PIN = 18;
 const byte BUZZER_PIN = 23;
+const byte HX711_DT_PIN = 32;
+const byte HX711_SCK_PIN = 33;
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 RTC_DS1307 rtc;
 Servo foodServo;
+HX711 trayScale;
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
 
@@ -35,6 +39,10 @@ const char *TOPIC_SCHEDULE_COMMAND = "petfeeder_phutrong_azgk_2026/schedule/set"
 const char *TOPIC_SCHEDULE_STATUS = "petfeeder_phutrong_azgk_2026/schedule";
 const char *TOPIC_DEMO_COMMAND = "petfeeder_phutrong_azgk_2026/demo/set";
 const char *TOPIC_DEMO_STATUS = "petfeeder_phutrong_azgk_2026/demo";
+const char *TOPIC_TRAY_WEIGHT = "petfeeder_phutrong_azgk_2026/tray-weight";
+const char *TOPIC_TRAY_COMMAND = "petfeeder_phutrong_azgk_2026/tray/cmd";
+const char *TOPIC_PORTION_COMMAND = "petfeeder_phutrong_azgk_2026/portion/set";
+const char *TOPIC_PORTION_STATUS = "petfeeder_phutrong_azgk_2026/portion";
 
 // Lich cho an thuc te
 byte feedingHours[] = {7, 12, 18};
@@ -42,16 +50,23 @@ byte feedingMinutes[] = {0, 0, 0};
 const byte NUMBER_OF_SCHEDULES = sizeof(feedingHours);
 const int LOW_FOOD_THRESHOLD = 20;
 const int FOOD_DECREMENT_PER_FEED = 15;
+const int DEFAULT_TRAY_TARGET_GRAMS = 50;
+const int TRAY_MAX_GRAMS = 5000;
 
 int lastFedDay = -1;
 int lastFedHour = -1;
 int lastFedMinute = -1;
 int foodLevel = 100;
+int trayWeightGrams = 0;
+int trayTargetGrams = DEFAULT_TRAY_TARGET_GRAMS;
+long lastTrayRawValue = 0;
+bool trayScaleReady = false;
 float lastMeasuredDistance = -1;
 bool lowFoodAlerted = false;
 bool lastFeedButtonState = HIGH;
 bool lastRefillButtonState = HIGH;
 unsigned long lastDistanceRead = 0;
+unsigned long lastTrayRead = 0;
 unsigned long lastTelemetryPublish = 0;
 unsigned long lastMqttAttempt = 0;
 unsigned long lastFeedButtonChange = 0;
@@ -61,6 +76,8 @@ unsigned long lastRefillButtonChange = 0;
 bool demoMode = true;
 unsigned long demoFeedInterval = 10000;
 unsigned long lastDemoFeed = 0;
+
+void publishStatus(const char *event);
 
 void beep(byte times = 1) {
   for (byte i = 0; i < times; i++) {
@@ -83,13 +100,72 @@ void publishFoodLevel() {
   mqttClient.publish(TOPIC_FOOD_LEVEL, payload, true);
 }
 
+void publishTrayWeight() {
+  if (!mqttClient.connected()) return;
+  char payload[12];
+  snprintf(payload, sizeof(payload), "%d", trayWeightGrams);
+  mqttClient.publish(TOPIC_TRAY_WEIGHT, payload, true);
+}
+
+void publishPortion() {
+  if (!mqttClient.connected()) return;
+  char payload[8];
+  snprintf(payload, sizeof(payload), "%d", trayTargetGrams);
+  mqttClient.publish(TOPIC_PORTION_STATUS, payload, true);
+}
+
+bool updatePortion(const String &message) {
+  int grams = message.toInt();
+  if (grams < 10 || grams > 500) return false;
+  trayTargetGrams = grams;
+  publishPortion();
+  publishStatus("portion");
+  return true;
+}
+
+void clearTray(const char *source) {
+  trayWeightGrams = 0;
+  publishTrayWeight();
+  publishStatus(source);
+}
+
+bool updateTrayWeight(const String &message) {
+  if (!message.startsWith("SET:")) return false;
+  int grams = message.substring(4).toInt();
+  if (grams < 0 || grams > TRAY_MAX_GRAMS) return false;
+  trayWeightGrams = grams;
+  publishTrayWeight();
+  publishStatus("tray_manual");
+  return true;
+}
+
 void publishStatus(const char *event) {
   if (!mqttClient.connected()) return;
   char payload[160];
   snprintf(payload, sizeof(payload),
-           "{\"event\":\"%s\",\"food_level\":%d,\"low_food\":%s}",
-           event, foodLevel, foodLevel < LOW_FOOD_THRESHOLD ? "true" : "false");
+           "{\"event\":\"%s\",\"food_level\":%d,\"tray_weight\":%d,\"low_food\":%s}",
+           event, foodLevel, trayWeightGrams, foodLevel < LOW_FOOD_THRESHOLD ? "true" : "false");
   mqttClient.publish(TOPIC_STATUS, payload);
+}
+
+void readTrayWeight() {
+  if (!trayScale.is_ready()) return;
+  long rawValue = trayScale.get_value(3);
+
+  if (!trayScaleReady) {
+    lastTrayRawValue = rawValue;
+    trayScaleReady = true;
+    return;
+  }
+
+  // Trong mạch thật, thay đổi tải trên load cell sẽ cập nhật khối lượng khay.
+  // Trong Wokwi, giá trị khẩu phần được mô phỏng sau mỗi lần servo xả thức ăn.
+  if (abs(rawValue - lastTrayRawValue) >= 5) {
+    lastTrayRawValue = rawValue;
+    trayWeightGrams = constrain(map(rawValue, 0, 2100, 0, TRAY_MAX_GRAMS), 0, TRAY_MAX_GRAMS);
+    publishTrayWeight();
+    publishStatus("tray_weight");
+  }
 }
 
 void publishSchedule() {
@@ -205,6 +281,19 @@ void refillFood(const char *source) {
 }
 
 void dispenseFood(const char *reason) {
+  if (trayWeightGrams >= trayTargetGrams) {
+    lcd.clear();
+    lcd.print("Khay con thuc an");
+    lcd.setCursor(0, 1);
+    lcd.print("Can: ");
+    lcd.print(trayWeightGrams);
+    lcd.print("g");
+    beep();
+    publishStatus("tray_full");
+    delay(1000);
+    return;
+  }
+
   foodLevel = max(0, foodLevel - FOOD_DECREMENT_PER_FEED);
   lcd.clear();
   lcd.print("Dang cho an...");
@@ -215,7 +304,9 @@ void dispenseFood(const char *reason) {
   delay(2500);
   foodServo.write(0);
   delay(500);
+  trayWeightGrams = min(trayTargetGrams, trayWeightGrams + trayTargetGrams);
   publishFoodLevel();
+  publishTrayWeight();
   publishLowFoodAlert();
   publishStatus("feed");
 }
@@ -237,6 +328,11 @@ void mqttCallback(char *topic, byte *payload, unsigned int length) {
     if (!updateSchedule(message)) publishStatus("invalid_schedule");
   } else if (String(topic) == TOPIC_DEMO_COMMAND) {
     if (!updateDemoSettings(message)) publishStatus("invalid_demo");
+  } else if (String(topic) == TOPIC_TRAY_COMMAND) {
+    if (command == "EMPTY") clearTray("tray_empty");
+    else if (!updateTrayWeight(message)) publishStatus("invalid_tray_weight");
+  } else if (String(topic) == TOPIC_PORTION_COMMAND) {
+    if (!updatePortion(message)) publishStatus("invalid_portion");
   }
 }
 
@@ -250,7 +346,11 @@ void connectMqtt() {
     mqttClient.subscribe(TOPIC_FEED_COMMAND);
     mqttClient.subscribe(TOPIC_SCHEDULE_COMMAND);
     mqttClient.subscribe(TOPIC_DEMO_COMMAND);
+    mqttClient.subscribe(TOPIC_TRAY_COMMAND);
+    mqttClient.subscribe(TOPIC_PORTION_COMMAND);
     publishFoodLevel();
+    publishTrayWeight();
+    publishPortion();
     publishSchedule();
     publishDemoSettings();
     publishStatus("online");
@@ -272,8 +372,12 @@ void showStatus(const DateTime &now) {
   lcd.print(line1);
   lcd.setCursor(0, 1);
   if (foodLevel < LOW_FOOD_THRESHOLD) lcd.print("CAN NAP THEM!");
-  else if (mqttClient.connected()) lcd.print("Web: da ket noi");
-  else lcd.print("San sang cho an");
+  else {
+    lcd.print("Khay:");
+    lcd.print(trayWeightGrams);
+    lcd.print("g ");
+    lcd.print(mqttClient.connected() ? "OK" : "OFF");
+  }
 }
 
 void setup() {
@@ -300,6 +404,8 @@ void setup() {
 
   foodServo.attach(SERVO_PIN);
   foodServo.write(0);
+  trayScale.begin(HX711_DT_PIN, HX711_SCK_PIN);
+  if (trayScale.is_ready()) trayScale.tare();
   beep();
   readFoodLevel();
 
@@ -320,6 +426,10 @@ void loop() {
   if (millis() - lastDistanceRead >= 1000) {
     lastDistanceRead = millis();
     readFoodLevel();
+  }
+  if (millis() - lastTrayRead >= 1000) {
+    lastTrayRead = millis();
+    readTrayWeight();
   }
   publishTelemetry();
 

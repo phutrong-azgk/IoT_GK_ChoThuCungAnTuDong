@@ -10,6 +10,7 @@
     { "type": "wokwi-servo", "id": "servo1", "top": 280, "left": 50, "attrs": {} },
     { "type": "wokwi-pushbutton", "id": "button1", "top": 185, "left": -130, "attrs": { "color": "green", "label": "CHO AN" } },
     { "type": "wokwi-pushbutton", "id": "refillButton", "top": 125, "left": -130, "attrs": { "color": "blue", "label": "NAP THUC AN" } },
+    { "type": "wokwi-hx711", "id": "scale1", "top": 350, "left": 300, "attrs": { "type": "5kg" } },
     { "type": "wokwi-buzzer", "id": "buzzer1", "top": 270, "left": -120, "attrs": { "volume": "1" } }
   ],
   "connections": [
@@ -32,6 +33,10 @@
     [ "esp:GND.1", "button1:2.l", "black", [ "v0" ] ],
     [ "esp:15", "refillButton:1.l", "cyan", [ "v0" ] ],
     [ "esp:GND.1", "refillButton:2.l", "black", [ "v0" ] ],
+    [ "esp:5V", "scale1:VCC", "red", [ "v0" ] ],
+    [ "esp:GND.1", "scale1:GND", "black", [ "v0" ] ],
+    [ "esp:32", "scale1:DT", "blue", [ "v0" ] ],
+    [ "esp:33", "scale1:SCK", "blue", [ "v0" ] ],
     [ "esp:23", "buzzer1:1", "purple", [ "v0" ] ],
     [ "esp:GND.1", "buzzer1:2", "black", [ "v0" ] ]
   ],
