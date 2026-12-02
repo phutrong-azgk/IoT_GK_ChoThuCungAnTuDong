@@ -43,22 +43,29 @@ const char *TOPIC_TRAY_WEIGHT = "petfeeder_phutrong_azgk_2026/tray-weight";
 const char *TOPIC_TRAY_COMMAND = "petfeeder_phutrong_azgk_2026/tray/cmd";
 const char *TOPIC_PORTION_COMMAND = "petfeeder_phutrong_azgk_2026/portion/set";
 const char *TOPIC_PORTION_STATUS = "petfeeder_phutrong_azgk_2026/portion";
+const char *TOPIC_CAPACITY_COMMAND = "petfeeder_phutrong_azgk_2026/capacity/set";
+const char *TOPIC_CAPACITY_STATUS = "petfeeder_phutrong_azgk_2026/capacity";
 
 // Lich cho an thuc te
 byte feedingHours[] = {7, 12, 18};
 byte feedingMinutes[] = {0, 0, 0};
 const byte NUMBER_OF_SCHEDULES = sizeof(feedingHours);
 const int LOW_FOOD_THRESHOLD = 20;
-const int FOOD_DECREMENT_PER_FEED = 15;
+const int DEFAULT_HOPPER_CAPACITY_GRAMS = 1000;
+const int MIN_HOPPER_CAPACITY_GRAMS = 100;
+const int MAX_HOPPER_CAPACITY_GRAMS = 10000;
 const int DEFAULT_TRAY_TARGET_GRAMS = 50;
 const int TRAY_MAX_GRAMS = 5000;
 
 int lastFedDay = -1;
 int lastFedHour = -1;
 int lastFedMinute = -1;
+int hopperCapacityGrams = DEFAULT_HOPPER_CAPACITY_GRAMS;
+int hopperFoodGrams = DEFAULT_HOPPER_CAPACITY_GRAMS;
 int foodLevel = 100;
 int trayWeightGrams = 0;
 int trayTargetGrams = DEFAULT_TRAY_TARGET_GRAMS;
+int lastDispensedGrams = 0;
 long lastTrayRawValue = 0;
 bool trayScaleReady = false;
 float lastMeasuredDistance = -1;
@@ -76,13 +83,26 @@ unsigned long lastRefillButtonChange = 0;
 bool demoMode = true;
 unsigned long demoFeedInterval = 10000;
 unsigned long lastDemoFeed = 0;
+bool pendingFeedFromWeb = false;
+bool pendingRefillFromWeb = false;
 
 void publishStatus(const char *event);
+
+void waitWithMqtt(unsigned long durationMs) {
+  unsigned long start = millis();
+  while (millis() - start < durationMs) {
+    if (WiFi.status() == WL_CONNECTED && mqttClient.connected()) {
+      mqttClient.loop();
+    }
+    unsigned long remaining = durationMs - (millis() - start);
+    delay(remaining < 50 ? remaining : 50);
+  }
+}
 
 void beep(byte times = 1) {
   for (byte i = 0; i < times; i++) {
     tone(BUZZER_PIN, 1500, 150);
-    delay(220);
+    waitWithMqtt(220);
   }
 }
 
@@ -93,11 +113,28 @@ bool isScheduledTime(int hour, int minute) {
   return false;
 }
 
+void publishLowFoodAlert();
+
+void updateFoodLevelFromMass() {
+  if (hopperCapacityGrams <= 0) {
+    foodLevel = 0;
+    return;
+  }
+  foodLevel = constrain((int)lround((hopperFoodGrams * 100.0) / hopperCapacityGrams), 0, 100);
+}
+
 void publishFoodLevel() {
   if (!mqttClient.connected()) return;
   char payload[8];
   snprintf(payload, sizeof(payload), "%d", foodLevel);
   mqttClient.publish(TOPIC_FOOD_LEVEL, payload, true);
+}
+
+void publishCapacity() {
+  if (!mqttClient.connected()) return;
+  char payload[12];
+  snprintf(payload, sizeof(payload), "%d", hopperCapacityGrams);
+  mqttClient.publish(TOPIC_CAPACITY_STATUS, payload, true);
 }
 
 void publishTrayWeight() {
@@ -112,6 +149,21 @@ void publishPortion() {
   char payload[8];
   snprintf(payload, sizeof(payload), "%d", trayTargetGrams);
   mqttClient.publish(TOPIC_PORTION_STATUS, payload, true);
+}
+
+bool updateCapacity(const String &message) {
+  int grams = message.toInt();
+  if (grams < MIN_HOPPER_CAPACITY_GRAMS || grams > MAX_HOPPER_CAPACITY_GRAMS) return false;
+  hopperCapacityGrams = grams;
+  if (hopperFoodGrams > hopperCapacityGrams) {
+    hopperFoodGrams = hopperCapacityGrams;
+  }
+  updateFoodLevelFromMass();
+  publishCapacity();
+  publishFoodLevel();
+  publishLowFoodAlert();
+  publishStatus("capacity");
+  return true;
 }
 
 bool updatePortion(const String &message) {
@@ -141,10 +193,11 @@ bool updateTrayWeight(const String &message) {
 
 void publishStatus(const char *event) {
   if (!mqttClient.connected()) return;
-  char payload[160];
+  char payload[256];
   snprintf(payload, sizeof(payload),
-           "{\"event\":\"%s\",\"food_level\":%d,\"tray_weight\":%d,\"low_food\":%s}",
-           event, foodLevel, trayWeightGrams, foodLevel < LOW_FOOD_THRESHOLD ? "true" : "false");
+           "{\"event\":\"%s\",\"food_level\":%d,\"hopper_grams\":%d,\"capacity_grams\":%d,\"dispensed_grams\":%d,\"tray_weight\":%d,\"low_food\":%s}",
+           event, foodLevel, hopperFoodGrams, hopperCapacityGrams, lastDispensedGrams,
+           trayWeightGrams, foodLevel < LOW_FOOD_THRESHOLD ? "true" : "false");
   mqttClient.publish(TOPIC_STATUS, payload);
 }
 
@@ -170,7 +223,7 @@ void readTrayWeight() {
 
 void publishSchedule() {
   if (!mqttClient.connected()) return;
-  char payload[16];
+  char payload[24];
   snprintf(payload, sizeof(payload), "%02d:%02d,%02d:%02d,%02d:%02d",
            feedingHours[0], feedingMinutes[0], feedingHours[1], feedingMinutes[1],
            feedingHours[2], feedingMinutes[2]);
@@ -259,13 +312,16 @@ void readFoodLevel() {
   if (lastMeasuredDistance < 0 || abs(distance - lastMeasuredDistance) >= 2.0) {
     lastMeasuredDistance = distance;
     foodLevel = constrain(map((int)distance, 20, 4, 0, 100), 0, 100);
+    hopperFoodGrams = constrain((int)lround((foodLevel / 100.0) * hopperCapacityGrams), 0, hopperCapacityGrams);
     publishFoodLevel();
     publishLowFoodAlert();
   }
 }
 
 void refillFood(const char *source) {
-  foodLevel = 100;
+  hopperFoodGrams = hopperCapacityGrams;
+  lastDispensedGrams = 0;
+  updateFoodLevelFromMass();
   // Giu lai gia tri khoang cach hien tai. Neu dat thanh 4 cm o day,
   // lan doc HC-SR04 tiep theo (vi du 8 cm trong Wokwi) se ghi de 100% thanh 75%.
   // Chi khi nguoi dung thay doi distance >= 2 cm, readFoodLevel() moi cap nhat lai.
@@ -277,7 +333,7 @@ void refillFood(const char *source) {
   publishFoodLevel();
   publishLowFoodAlert();
   publishStatus("refill");
-  delay(900);
+  waitWithMqtt(900);
 }
 
 void dispenseFood(const char *reason) {
@@ -290,21 +346,39 @@ void dispenseFood(const char *reason) {
     lcd.print("g");
     beep();
     publishStatus("tray_full");
-    delay(1000);
+    waitWithMqtt(1000);
     return;
   }
 
-  foodLevel = max(0, foodLevel - FOOD_DECREMENT_PER_FEED);
+  if (hopperFoodGrams <= 0) {
+    lcd.clear();
+    lcd.print("Hop het thuc an!");
+    lcd.setCursor(0, 1);
+    lcd.print("Can nap them!");
+    beep(2);
+    publishLowFoodAlert();
+    publishStatus("hopper_empty");
+    waitWithMqtt(1000);
+    return;
+  }
+
+  int neededGrams = trayTargetGrams - trayWeightGrams;
+  int dispensedGrams = min(neededGrams, hopperFoodGrams);
+  hopperFoodGrams -= dispensedGrams;
+  lastDispensedGrams = dispensedGrams;
+  updateFoodLevelFromMass();
+
   lcd.clear();
   lcd.print("Dang cho an...");
   lcd.setCursor(0, 1);
   lcd.print(reason);
   beep(2);
   foodServo.write(100);
-  delay(2500);
+  waitWithMqtt(2500);
   foodServo.write(0);
-  delay(500);
-  trayWeightGrams = min(trayTargetGrams, trayWeightGrams + trayTargetGrams);
+  waitWithMqtt(500);
+
+  trayWeightGrams += dispensedGrams;
   publishFoodLevel();
   publishTrayWeight();
   publishLowFoodAlert();
@@ -320,9 +394,9 @@ void mqttCallback(char *topic, byte *payload, unsigned int length) {
 
   if (String(topic) == TOPIC_FEED_COMMAND) {
     if (command == "FEED") {
-      dispenseFood("Lenh Web");
+      pendingFeedFromWeb = true;
     } else if (command == "REFILL") {
-      refillFood("Lenh Web");
+      pendingRefillFromWeb = true;
     }
   } else if (String(topic) == TOPIC_SCHEDULE_COMMAND) {
     if (!updateSchedule(message)) publishStatus("invalid_schedule");
@@ -333,6 +407,8 @@ void mqttCallback(char *topic, byte *payload, unsigned int length) {
     else if (!updateTrayWeight(message)) publishStatus("invalid_tray_weight");
   } else if (String(topic) == TOPIC_PORTION_COMMAND) {
     if (!updatePortion(message)) publishStatus("invalid_portion");
+  } else if (String(topic) == TOPIC_CAPACITY_COMMAND) {
+    if (!updateCapacity(message)) publishStatus("invalid_capacity");
   }
 }
 
@@ -348,6 +424,8 @@ void connectMqtt() {
     mqttClient.subscribe(TOPIC_DEMO_COMMAND);
     mqttClient.subscribe(TOPIC_TRAY_COMMAND);
     mqttClient.subscribe(TOPIC_PORTION_COMMAND);
+    mqttClient.subscribe(TOPIC_CAPACITY_COMMAND);
+    publishCapacity();
     publishFoodLevel();
     publishTrayWeight();
     publishPortion();
@@ -412,6 +490,9 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
+  mqttClient.setBufferSize(512);
+  mqttClient.setKeepAlive(60);
+  mqttClient.setSocketTimeout(15);
   mqttClient.setCallback(mqttCallback);
 }
 
@@ -421,6 +502,15 @@ void loop() {
   if (WiFi.status() == WL_CONNECTED) {
     connectMqtt();
     mqttClient.loop();
+  }
+
+  if (pendingFeedFromWeb) {
+    pendingFeedFromWeb = false;
+    dispenseFood("Lenh Web");
+  }
+  if (pendingRefillFromWeb) {
+    pendingRefillFromWeb = false;
+    refillFood("Lenh Web");
   }
 
   if (millis() - lastDistanceRead >= 1000) {

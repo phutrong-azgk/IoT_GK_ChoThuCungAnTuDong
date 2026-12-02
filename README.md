@@ -8,8 +8,9 @@ Mô phỏng giữa kỳ môn IoT: máy cho thú cưng ăn tự động sử dụ
 - Cho ăn thủ công bằng nút **CHO AN**.
 - Servo mô phỏng cửa xả thức ăn.
 - LCD 1602 hiển thị giờ, mức thức ăn và trạng thái hệ thống.
-- HC-SR04 mô phỏng việc đo mức thức ăn trong hộp.
-- Load cell HX711 đo khối lượng thức ăn trong khay; hệ thống đặt khẩu phần mục tiêu 50 g.
+- HC-SR04 mô phỏng việc đo mức thức ăn trong hộp (khi thay đổi khoảng cách thực tế).
+- Hộp chứa có sức chứa (`capacity`) mặc định **1000 g** (chỉnh được từ 100 đến 10000 g); mỗi lần cho ăn sẽ trừ đúng khối lượng thức ăn thực tế đã nhả vào khay và tính lại `%` còn lại trong hộp theo `khối_lượng_còn_lại / capacity × 100%`.
+- Load cell HX711 đo khối lượng thức ăn trong khay; hệ thống đặt khẩu phần mục tiêu mặc định 50 g.
 - Buzzer kêu khi bắt đầu cho ăn.
 - Chế độ demo tự động mỗi 10 giây để trình diễn nhanh trên Wokwi.
 - Điều khiển từ xa qua MQTT: gửi `FEED` để cho ăn, `REFILL` để nạp đầy.
@@ -75,6 +76,8 @@ Firmware kết nối Wi-Fi `Wokwi-GUEST` và HiveMQ Public Broker (`broker.hivem
 | `petfeeder_phutrong_azgk_2026/tray/cmd` | Web → ESP32 | Lệnh `EMPTY` hoặc `SET:<gram>` để mô phỏng khối lượng khay trong Wokwi |
 | `petfeeder_phutrong_azgk_2026/portion/set` | Web → ESP32 | Khẩu phần cần xả, từ 10 đến 500 g |
 | `petfeeder_phutrong_azgk_2026/portion` | ESP32 → Web | Khẩu phần hiện tại, đơn vị g |
+| `petfeeder_phutrong_azgk_2026/capacity/set` | Web → ESP32 | Sức chứa tối đa của hộp chứa, từ 100 đến 10000 g |
+| `petfeeder_phutrong_azgk_2026/capacity` | ESP32 → Web | Sức chứa hiện tại của hộp chứa, đơn vị g |
 | `petfeeder_phutrong_azgk_2026/schedule/set` | Web → ESP32 | Ba mốc giờ-phút, ví dụ `07:00,12:30,18:00` |
 | `petfeeder_phutrong_azgk_2026/schedule` | ESP32 → Web | Lịch hiện tại theo dạng `HH:MM,HH:MM,HH:MM` |
 | `petfeeder_phutrong_azgk_2026/demo/set` | Web → ESP32 | Bật/tắt demo: `ON,10` hoặc `OFF,10` |
