@@ -102,7 +102,7 @@ void waitWithMqtt(unsigned long durationMs) {
 void beep(byte times = 1) {
   for (byte i = 0; i < times; i++) {
     tone(BUZZER_PIN, 1500, 150);
-    waitWithMqtt(220);
+    waitWithMqtt(240);
   }
 }
 
@@ -482,6 +482,7 @@ void setup() {
 
   foodServo.attach(SERVO_PIN);
   foodServo.write(0);
+  setToneChannel(4);
   trayScale.begin(HX711_DT_PIN, HX711_SCK_PIN);
   if (trayScale.is_ready()) trayScale.tare();
   beep();
